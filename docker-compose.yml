@@ -1,0 +1,93 @@
+# OT security lab — four zones joined by a routing firewall.
+#
+#   it_net   10.10.3.0/24   attacker (untrusted IT host)
+#   hmi_net  10.10.2.0/24   HMI (operator workstation)
+#   plc_net  10.10.1.0/24   PLC (the asset to protect)
+#   mon_net  10.10.4.0/24   Prometheus + Grafana (scrape the HMI directly)
+#
+# The firewall routes between it/hmi/plc. Set MODE=flat in .env to drop the
+# segmentation and watch the attacker reach the PLC; MODE=segmented restores it.
+services:
+  plc:
+    build: {context: ., dockerfile: plc/Dockerfile}
+    image: ot-lab/plc
+    restart: unless-stopped
+    networks: {plc_net: {ipv4_address: 10.10.1.10}}
+    environment: {SCAN_PERIOD_S: "1.0"}
+
+  hmi:
+    build: {context: ., dockerfile: hmi/Dockerfile}
+    image: ot-lab/hmi
+    restart: unless-stopped
+    environment:
+      PLC_HOST: 10.10.1.10
+      POLL_PERIOD_S: "2"
+    networks:
+      hmi_net: {ipv4_address: 10.10.2.10}
+      mon_net: {ipv4_address: 10.10.4.10}
+    # Route PLC-bound traffic through the firewall, not the default gateway.
+    cap_add: [NET_ADMIN]
+    entrypoint: ["/bin/sh", "-c", "ip route add 10.10.1.0/24 via 10.10.2.2 && exec python hmi.py"]
+
+  firewall:
+    build: {context: ., dockerfile: firewall/Dockerfile}
+    image: ot-lab/firewall
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    sysctls: {net.ipv4.ip_forward: "1"}
+    environment:
+      MODE: ${MODE:-segmented}
+      PLC_IP: 10.10.1.10
+      HMI_IP: 10.10.2.10
+    networks:
+      plc_net: {ipv4_address: 10.10.1.2}
+      hmi_net: {ipv4_address: 10.10.2.2}
+      it_net:  {ipv4_address: 10.10.3.2}
+
+  suricata:
+    image: jasonish/suricata:7.0
+    restart: unless-stopped
+    # Share the firewall's network namespace so Suricata sees every routed packet.
+    network_mode: "service:firewall"
+    cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
+    command: ["-i", "any", "-c", "/etc/suricata/suricata.yaml"]
+    volumes:
+      - ./suricata/suricata.yaml:/etc/suricata/suricata.yaml:ro
+      - ./suricata/rules:/etc/suricata/rules:ro
+      - ./logs/suricata:/var/log/suricata
+    depends_on: [firewall]
+
+  attacker:
+    build: {context: ., dockerfile: attacker/Dockerfile}
+    image: ot-lab/attacker
+    environment: {PLC_HOST: 10.10.1.10}
+    cap_add: [NET_ADMIN]
+    networks: {it_net: {ipv4_address: 10.10.3.50}}
+    entrypoint: ["/bin/sh", "-c", "ip route add 10.10.1.0/24 via 10.10.3.2 && exec sleep infinity"]
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    networks: {mon_net: {ipv4_address: 10.10.4.20}}
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks: {mon_net: {ipv4_address: 10.10.4.30}}
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+networks:
+  plc_net: {driver: bridge, ipam: {config: [{subnet: 10.10.1.0/24}]}}
+  hmi_net: {driver: bridge, ipam: {config: [{subnet: 10.10.2.0/24}]}}
+  it_net:  {driver: bridge, ipam: {config: [{subnet: 10.10.3.0/24}]}}
+  mon_net: {driver: bridge, ipam: {config: [{subnet: 10.10.4.0/24}]}}

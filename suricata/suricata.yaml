@@ -1,0 +1,51 @@
+%YAML 1.1
+---
+# Minimal Suricata config for the lab. It watches the OT span interface and
+# writes alerts to /var/log/suricata/eve.json (consumed by the log viewer).
+
+vars:
+  address-groups:
+    HOME_NET: "[10.10.0.0/16]"
+    EXTERNAL_NET: "any"
+  port-groups:
+    MODBUS_PORTS: "502"
+
+default-log-dir: /var/log/suricata/
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert:
+            payload: yes
+            payload-printable: yes
+        - stats:
+            enabled: no
+  - fast:
+      enabled: yes
+      filename: fast.log
+
+af-packet:
+  - interface: eth0
+    cluster-id: 99
+    cluster-type: cluster_flow
+    defrag: yes
+
+app-layer:
+  protocols:
+    modbus:
+      enabled: yes
+      detection-ports:
+        dp: 502
+
+default-rule-path: /etc/suricata/rules
+rule-files:
+  - ot.rules
+
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: yes
