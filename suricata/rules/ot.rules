@@ -1,0 +1,33 @@
+# Suricata rules for the OT lab.
+# Trust boundary: only the HMI (10.10.2.10) may speak Modbus to the PLC (10.10.1.10).
+# Everything else that touches TCP/502 is suspicious by definition.
+
+# Any Modbus/TCP session to the PLC from a host that is NOT the HMI.
+alert tcp !10.10.2.10 any -> 10.10.1.10 502 ( \
+    msg:"OT LAB Modbus to PLC from unauthorized source"; \
+    flow:to_server,established; \
+    classtype:policy-violation; \
+    sid:1000001; rev:2; )
+
+# Function code 0x05 (Write Single Coil) - toggles a fan or the auto/alarm bits.
+alert tcp !10.10.2.10 any -> 10.10.1.10 502 ( \
+    msg:"OT LAB Modbus write-coil from unauthorized source"; \
+    flow:to_server,established; \
+    content:"|05|"; offset:7; depth:1; \
+    classtype:attempted-admin; \
+    sid:1000002; rev:2; )
+
+# Function code 0x06 (Write Single Register) - e.g. moving the CO limit.
+alert tcp !10.10.2.10 any -> 10.10.1.10 502 ( \
+    msg:"OT LAB Modbus write-register from unauthorized source"; \
+    flow:to_server,established; \
+    content:"|06|"; offset:7; depth:1; \
+    classtype:attempted-admin; \
+    sid:1000003; rev:2; )
+
+# A TCP SYN to 502 from anywhere but the HMI - catches port scans before any Modbus PDU.
+alert tcp !10.10.2.10 any -> 10.10.1.10 502 ( \
+    msg:"OT LAB TCP connection attempt to PLC port from unauthorized source"; \
+    flags:S; \
+    classtype:attempted-recon; \
+    sid:1000004; rev:1; )
